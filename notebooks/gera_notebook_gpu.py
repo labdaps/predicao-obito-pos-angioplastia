@@ -3,7 +3,7 @@
 Reúne, num só notebook, o que está em 10_modelo.py (regressão logística e gradient boosting), 14_tabpfn.py (TabPFN),
 16_kumo.py (Kumo Tabular) e 15_comparacao.py (comparação pareada). Mesmo desenho e mesmas sementes.
 """
-import sys
+import re, sys
 from pathlib import Path
 
 import nbformat as nbf
@@ -16,11 +16,17 @@ import nbformat as nbf
 #        cathpci    8 variáveis do NCDR CathPCI de beira de leito + o escore publicado como comparador
 #        mayo       7 variáveis do Mayo Clinic Risk Score
 SHAP_KUMO = "--shap-kumo" in sys.argv
+SO_OPTUNA = "--so-optuna" in sys.argv
+SEM_CODIGOS = "--sem-codigos" in sys.argv   # sem os 2 preditores do código de faturamento; "emergente" = IAMCSST na apresentação
+SO_FUNDACIONAIS = "--so-fundacionais" in sys.argv   # só TabPFN e Kumo (GPU); os clássicos rodam à parte, em CPU
+SO_CLASSICOS = "--so-classicos" in sys.argv         # só os 4 clássicos (CPU)     # só a busca do Optuna (seções 0 a 4): roda em CPU, grava hiperparametros_<conjunto>.json
 CONJUNTO = sys.argv[sys.argv.index("--conjunto") + 1] if "--conjunto" in sys.argv else "originais"
-assert CONJUNTO in ("originais", "expandido", "cathpci", "mayo", "sem_idade", "vespera", "casos_completos"), CONJUNTO
-_args = [a for i, a in enumerate(sys.argv[1:], 1) if a not in ("--shap-kumo", "--conjunto") and sys.argv[i - 1] != "--conjunto"]
+assert CONJUNTO in ("originais", "expandido", "cathpci", "mayo", "sem_idade", "vespera", "casos_completos",
+                    "sem_codigo_procedimento", "transf_vivos", "transf_obitos", "boruta"), CONJUNTO
+NOME_SAIDA = CONJUNTO + ("_38" if SEM_CODIGOS else "") + ("_fund" if SO_FUNDACIONAIS else "") + ("_clas" if SO_CLASSICOS else "")
+_args = [a for i, a in enumerate(sys.argv[1:], 1) if a not in ("--shap-kumo", "--conjunto", "--so-optuna", "--sem-codigos", "--so-fundacionais", "--so-classicos") and sys.argv[i - 1] != "--conjunto"]
 if CONJUNTO != "originais":
-    _padrao = f"ICP_modelos_{CONJUNTO}.ipynb"
+    _padrao = f"ICP_modelos_{NOME_SAIDA}_optuna.ipynb" if SO_OPTUNA else f"ICP_modelos_{NOME_SAIDA}.ipynb"
 else:
     _padrao = "ICP_modelos_GPU_shap_kumo.ipynb" if SHAP_KUMO else "ICP_modelos_fundacionais_GPU.ipynb"
 saida = Path(_args[0]) if _args else Path(__file__).parent / _padrao
@@ -31,6 +37,10 @@ DESCRICAO_CONJUNTO = {
     "sem_idade": "análise de sensibilidade: o conjunto principal de 40 preditores sem a idade",
     "vespera": "análise de sensibilidade: o conjunto principal de 40 preditores, com os exames laboratoriais restritos aos coletados até a véspera da angioplastia",
     "casos_completos": "análise de sensibilidade: o conjunto principal de 40 preditores, com o treino restrito às pessoas com os 7 exames laboratoriais",
+    "sem_codigo_procedimento": "análise de sensibilidade: o conjunto principal de 40 preditores sem as duas variáveis derivadas do código de faturamento da própria angioplastia (angioplastia faturada como infarto e angioplastia de múltiplos vasos ou tronco)",
+    "transf_vivos": "análise de sensibilidade: o conjunto principal de 40 preditores, com os 345 transferidos para hospital externo mantidos na coorte e contados como vivos no desfecho (o desfecho vale 1 só se houve óbito registrado na rede)",
+    "transf_obitos": "análise de sensibilidade: o conjunto principal de 40 preditores, com os 345 transferidos para hospital externo mantidos na coorte e contados como óbito (pior caso)",
+    "boruta": "análise de parcimônia: os 40 preditores passam pelo Boruta ajustado só no treino (2023–2024); seguem apenas as variáveis confirmadas, com o mesmo pipeline",
     "mayo": "as 7 variáveis do Mayo Clinic Risk Score (Singh et al., Mayo Clin Proc 2007): idade, creatinina, fração de ejeção, choque, infarto nas 24 h anteriores, insuficiência cardíaca e doença arterial periférica. O escore em pontos não é calculado (tabela de pontuação não conferida)",
 }
 BLOCO_PREDITORES = '''
@@ -70,7 +80,9 @@ if "__CONJUNTO__" == "casos_completos":
 preditores = {"cathpci": ["idade", "choque", "ic", "dap", "dpoc", "tfg", "stemi", "status_icp"],
               "mayo": ["idade", "creatinina", "fe", "choque", "iam_24h", "ic", "dap"],
               "expandido": _base40, "vespera": _base40, "casos_completos": _base40,
-              "sem_idade": [c for c in _base40 if c != "idade"]}["__CONJUNTO__"]
+              "sem_idade": [c for c in _base40 if c != "idade"],
+              "sem_codigo_procedimento": [c for c in _base40 if c not in ("fl_codigo_iam", "fl_multiarterial_tronco")],
+              "transf_vivos": _base40, "transf_obitos": _base40, "boruta": _base40}["__CONJUNTO__"]
 print("Conjunto: __CONJUNTO__ |", len(preditores), "preditores:", preditores)
 '''.replace("__CONJUNTO__", CONJUNTO)
 cells = []
@@ -252,6 +264,52 @@ LIMIAR = float(ytr.mean())
 print(f"Limiar de decisão (prevalência do treino): {100*LIMIAR:.2f}%")
 """)
 
+if CONJUNTO == "boruta":
+    md("## 2.1) Seleção de variáveis com Boruta (ajustado só no treino)")
+    md("""
+→ Boruta (Kursa e Rudnicki, 2010), escrito aqui para não depender de pacote externo: a cada rodada cada variável ganha uma **sombra** (cópia embaralhada); a variável é **confirmada** quando sua importância supera a maior sombra em um número de rodadas improvável ao acaso (binomial, α = 0,05 com correção de Bonferroni) e **rejeitada** no caso oposto. Random forest rasa e balanceada, como no exercício da disciplina; valores faltantes ficam com a própria árvore.
+
+→ Só as **confirmadas** seguem para os modelos. As tentativas (sem decisão em 100 rodadas) são listadas e descartadas. **O teste de 2025 não entra na seleção.**
+""")
+    code("""
+from sklearn.ensemble import RandomForestClassifier
+from scipy.stats import binom
+
+fixa_sementes()
+rng_b = np.random.default_rng(SEMENTE)
+Xb, nomes = Xtr.to_numpy(), list(Xtr.columns)
+p = Xb.shape[1]
+MAX_ITER, ALFA = 100, 0.05
+acertos, decisao = np.zeros(p, int), np.zeros(p, int)      # decisão: 1 confirmada, -1 rejeitada, 0 tentativa
+for rodada in range(1, MAX_ITER + 1):
+  idx = np.flatnonzero(decisao == 0)
+  if len(idx) == 0:
+    break
+  sombras = Xb[:, idx].copy()
+  for j in range(sombras.shape[1]):
+    sombras[:, j] = rng_b.permutation(sombras[:, j])
+  rf = RandomForestClassifier(n_estimators=500, max_depth=5, class_weight="balanced", n_jobs=N_THREADS, random_state=SEMENTE + rodada)
+  rf.fit(np.hstack([Xb[:, idx], sombras]), ytr)
+  imp = rf.feature_importances_
+  acertos[idx] += imp[:len(idx)] > imp[len(idx):].max()
+  n_cmp = len(idx)
+  conf = acertos > binom.ppf(1 - ALFA / n_cmp, rodada, 0.5)
+  rej = acertos < binom.ppf(ALFA / n_cmp, rodada, 0.5)
+  decisao[(decisao == 0) & conf] = 1
+  decisao[(decisao == 0) & rej] = -1
+confirmadas = [n for n, d in zip(nomes, decisao) if d == 1]
+tentativas = [n for n, d in zip(nomes, decisao) if d == 0]
+print(f"Boruta: {rodada} rodadas | confirmadas ({len(confirmadas)}): {confirmadas}")
+print(f"tentativas ({len(tentativas)}): {tentativas}")
+print(f"rejeitadas: {int((decisao == -1).sum())}")
+assert confirmadas, "Boruta não confirmou nenhuma variável"
+SAIDA.mkdir(parents=True, exist_ok=True)
+pd.DataFrame({"variavel": nomes, "acertos": acertos, "decisao": decisao}).to_csv(SAIDA / "boruta_selecao.csv", index=False)
+preditores = confirmadas
+Xtr, Xte = Xtr[preditores], Xte[preditores]
+print(len(preditores), "preditores seguem para os modelos")
+""")
+
 md("## 3) Funções de avaliação (iguais às do projeto)")
 code("""
 from sklearn.linear_model import LogisticRegression
@@ -294,6 +352,10 @@ from xgboost import XGBClassifier
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 cv = StratifiedKFold(n_splits=N_FOLDS, shuffle=True, random_state=SEMENTE)
 Xtr_np, Xte_np = Xtr.to_numpy(), Xte.to_numpy()
+import json
+_arq_hp = Path("__HPJSON__")
+busca_pronta = json.loads(_arq_hp.read_text(encoding="utf-8")) if _arq_hp.exists() else {}
+print("Busca do Optuna:", "lida de " + str(_arq_hp) if busca_pronta else "feita neste notebook")
 hiperparametros = {}
 modelos = {}                 # modelos ajustados em todo o treino (usados no SHAP)
 fabricas = {}                # como recriar cada modelo (usado na recalibração dentro dos folds)
@@ -358,15 +420,19 @@ def objetivo_gb(trial):
 
 for nome, objetivo, cria in [("Regressão logística", objetivo_lr, cria_lr), ("Gradient boosting", objetivo_gb, cria_gb),
                              ("XGBoost", objetivo_xgb, cria_xgb), ("CatBoost", objetivo_cat, cria_cat)]:
-  fixa_sementes()
-  estudo = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=SEMENTE))
-  estudo.optimize(objetivo, n_trials=N_TRIALS_OPTUNA)
-  hiperparametros[nome] = {"melhores": estudo.best_params, "auroc_cv_treino": estudo.best_value}
-  modelo = cria(estudo.best_params).fit(Xtr_np, ytr)          # retreino em todo o treino
+  if nome in busca_pronta:                 # busca do Optuna feita antes (notebook só dos clássicos, em CPU)
+    melhores, valor_cv = busca_pronta[nome]["melhores"], busca_pronta[nome]["auroc_cv_treino"]
+  else:
+    fixa_sementes()
+    estudo = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=SEMENTE))
+    estudo.optimize(objetivo, n_trials=N_TRIALS_OPTUNA)
+    melhores, valor_cv = estudo.best_params, estudo.best_value
+  hiperparametros[nome] = {"melhores": melhores, "auroc_cv_treino": valor_cv}
+  modelo = cria(melhores).fit(Xtr_np, ytr)          # retreino em todo o treino
   modelos[nome] = modelo
   fabricas[nome] = cria
   probs[nome] = modelo.predict_proba(Xte_np)[:, 1]
-  print(f"{nome}: AUROC CV treino {estudo.best_value:.4f} | melhores {estudo.best_params}")
+  print(f"{nome}: AUROC CV treino {valor_cv:.4f} | melhores {melhores}")
   print(f"   teste: AUROC {roc_auc_score(yte, probs[nome]):.4f} | AUPRC {average_precision_score(yte, probs[nome]):.4f}")
 """)
 
@@ -682,6 +748,8 @@ else:
 importancia = pd.DataFrame({"variavel": preditores, "shap_medio_abs": np.abs(shap_valores).mean(axis=0)})
 importancia = importancia.sort_values("shap_medio_abs", ascending=False).reset_index(drop=True)
 importancia.to_csv(SAIDA / "shap_importancia.csv", index=False)
+#valores por paciente, para as figuras do paper (23_figuras_paper.py)
+np.savez(SAIDA / f"shap_{MODELO_SHAP.split()[0].lower()}.npz", shap_valores=shap_valores, X_ref=X_ref, preditores=np.array(preditores))
 print(importancia.head(15).to_string(index=False))
 """)
     code("""
@@ -928,7 +996,7 @@ if CONJUNTO != "originais":
     _trocas = [
         ("preditores = [c for c in df.columns if c not in FORA]", BLOCO_PREDITORES),
         ('SAIDA = Path("../resultados/modelos_paper") if Path("../resultados").exists() else Path("resultados_modelos")',
-         f'SAIDA = Path("../resultados/modelos_{CONJUNTO}") if Path("../resultados").exists() else Path("resultados_{CONJUNTO}")'),
+         f'SAIDA = Path("../resultados/modelos_{NOME_SAIDA}") if Path("../resultados").exists() else Path("resultados_{NOME_SAIDA}")'),
         ('for var in [c for c in df.columns if c not in ["id", DESFECHO, ANO, "mes_icp", "transf_externa_30d"]]:', "for var in preditores:"),
     ]
     _fonte = "\\n".join(c.source for c in cells)
@@ -937,6 +1005,50 @@ if CONJUNTO != "originais":
     for c in cells:
         for _antigo, _novo in _trocas:
             c.source = c.source.replace(_antigo, _novo)
+
+#sensibilidade dos transferidos: mantidos na coorte, contados como vivos ou como óbito
+_FILTRO = 'df = df[df["transf_externa_30d"] != 1].reset_index(drop=True)'
+if CONJUNTO in ("transf_vivos", "transf_obitos"):
+    _novo = ("#transferidos ficam na coorte e contam como vivos (sensibilidade)" if CONJUNTO == "transf_vivos" else
+             '#transferidos ficam na coorte e contam como óbito (sensibilidade, pior caso)\n'
+             'df.loc[df["transf_externa_30d"] == 1, DESFECHO] = 1')
+    assert sum(c.source.count(_FILTRO) for c in cells) == 1
+    for c in cells:
+        c.source = c.source.replace(_FILTRO, _novo)
+
+for c in cells:
+    c.source = c.source.replace("__HPJSON__", f"hiperparametros_{CONJUNTO}{'_38' if SEM_CODIGOS else ''}.json")
+if SO_OPTUNA:
+    _i = next(i for i, c in enumerate(cells) if c.cell_type == "markdown" and c.source.startswith("## 5) TabPFN"))
+    cells = cells[:_i]
+    for c in cells:
+        c.source = c.source.replace('FONTES = {"tabpfn": "tabpfn", "optuna"', 'FONTES = {"optuna"')
+        c.source = re.sub(r'"matplotlib": "matplotlib",\s*"structured-data-models": "[^"]+"\}', '"matplotlib": "matplotlib"}', c.source)
+    cells.append(nbf.v4.new_code_cell(
+        "import json\n"
+        'Path("hiperparametros_%s.json").write_text(json.dumps(hiperparametros, indent=1), encoding="utf-8")\n'
+        'print("gravado: hiperparametros_%s.json")' % (CONJUNTO, CONJUNTO)))
+
+_CLASSICOS = 'for nome, objetivo, cria in [("Regressão logística"'
+_TABPFN = "  from tabpfn import TabPFNClassifier\n"
+_KUMO = "  import torch, sdm\n"
+for c in cells:
+    if SEM_CODIGOS:
+        c.source = c.source.replace('_base40 = _originais + _novas',
+            '_base40 = [c for c in _originais + _novas if c not in ("fl_codigo_iam", "fl_multiarterial_tronco")]   #sem os códigos de faturamento')
+        c.source = c.source.replace('_emerg = df["fl_codigo_iam"] == 1', '_emerg = df["apres_iamcsst"] == 1   #emergente = IAMCSST na apresentação (sem o código de faturamento)')
+    if SO_FUNDACIONAIS:
+        c.source = c.source.replace(_CLASSICOS, 'for nome, objetivo, cria in [] and [("Regressão logística"')   #pula os clássicos
+    if SO_CLASSICOS:
+        c.source = c.source.replace(_TABPFN, "  raise RuntimeError('TabPFN roda à parte, na GPU')\n" + _TABPFN)
+        c.source = c.source.replace(_KUMO, "  raise RuntimeError('Kumo roda à parte, na GPU')\n" + _KUMO)
+_fonte = "\n".join(c.source for c in cells)
+if SEM_CODIGOS:
+    assert "#sem os códigos de faturamento" in _fonte and "#emergente = IAMCSST" in _fonte
+if SO_FUNDACIONAIS:
+    assert "in [] and [" in _fonte
+if SO_CLASSICOS:
+    assert _fonte.count("roda à parte, na GPU") == 2
 
 nb = nbf.v4.new_notebook()
 nb["cells"] = cells

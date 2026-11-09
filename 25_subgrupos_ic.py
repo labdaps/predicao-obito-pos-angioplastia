@@ -5,8 +5,11 @@ e, no limiar de 2,64% (prevalência do treino), sensibilidade e taxa de falsos p
 diferença mulheres − homens, que é pareada.
 Grava resultados/gpu_lab_final/bootstrap/ic95_subgrupos.csv e ic95_subgrupos_diferencas.csv.
 
-uso: python 25_subgrupos_ic.py
+Com --38: análise principal com 38 preditores, em resultados/gpu_lab_final_38/.
+
+uso: python 25_subgrupos_ic.py [--38]
 """
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -14,12 +17,13 @@ import pandas as pd
 from sklearn.metrics import roc_auc_score
 
 BASE = Path(__file__).parent
-G = BASE / "resultados" / "gpu_lab_final"
+EXT = BASE  # pastas dados/ e resultados/ ao lado dos scripts (não versionadas)
+G = EXT / "resultados" / ("gpu_lab_final_38" if "--38" in sys.argv else "gpu_lab_final")
 SEMENTE, B, LIMIAR = 20260929, 2000, 0.0264
 MODELOS = ["Regressão logística", "Gradient boosting", "XGBoost", "CatBoost", "TabPFN", "Kumo Tabular"]
 
 pr = pd.read_csv(G / "resultados_expandido" / "probs_teste_todos.csv")
-ds = pd.read_csv(BASE / "dados" / "icp_dataset.csv"); ds.columns = ds.columns.str.lower()
+ds = pd.read_csv(EXT / "dados" / "icp_dataset.csv"); ds.columns = ds.columns.str.lower()
 te = ds.set_index("id").loc[pr["id"]]
 y = pr["obito_30d"].to_numpy().astype(int)                     # desfecho da análise: óbito na internação, até 30 dias
 idade, mulher = te["idade"].to_numpy(), te["sexo_f"].to_numpy() == 1

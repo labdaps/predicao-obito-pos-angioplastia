@@ -5,7 +5,9 @@ CatBoost com os hiperparâmetros escolhidos pelo Optuna na rodada da GPU (result
 resultados.md) e confere que as predições no teste reproduzem as da rodada (probs_teste_brutas.csv) antes de calcular o SHAP.
 Grava resultados/gpu_lab_final/resultados_expandido/shap_catboost.npz.
 
-uso: python 24_shap_catboost.py
+Com --38: análise principal com 38 preditores, em resultados/gpu_lab_final_38/.
+
+uso: python 24_shap_catboost.py [--38]
 """
 import ast
 import os
@@ -20,14 +22,16 @@ import numpy as np
 import pandas as pd
 
 BASE = Path(__file__).parent
-R = BASE / "resultados" / "gpu_lab_final" / "resultados_expandido"
+EXT = BASE  # pastas dados/ e resultados/ ao lado dos scripts (não versionadas)
+P38 = "--38" in sys.argv
+R = EXT / "resultados" / ("gpu_lab_final_38" if P38 else "gpu_lab_final") / "resultados_expandido"
 
 with tempfile.TemporaryDirectory() as tmp:
     nb_path = Path(tmp) / "nb.ipynb"
-    subprocess.run([sys.executable, str(BASE / "notebooks" / "gera_notebook_gpu.py"), "--conjunto", "expandido", str(nb_path)], check=True, capture_output=True)
+    subprocess.run([sys.executable, str(BASE / "notebooks" / "gera_notebook_gpu.py"), "--conjunto", "expandido", *(["--sem-codigos"] if P38 else []), str(nb_path)], check=True, capture_output=True)
     nb = nbformat.read(nb_path, 4)
     ambiente = {}
-    os.chdir(BASE / "notebooks")
+    os.chdir(EXT / "dados")   # o notebook acha icp_dataset.csv e icp_extra.csv ao lado
     for i, c in enumerate(nb.cells):
         if c.cell_type != "code":
             continue

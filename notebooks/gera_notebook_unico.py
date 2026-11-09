@@ -1,12 +1,17 @@
 """Gera notebooks/ICP_notebook_unico.ipynb: TODAS as análises de modelos do paper num notebook só.
 
-Junta, em sequência, os quatro notebooks que o gera_notebook_gpu.py produz (mesmo código, sem duplicar lógica):
-  Parte A  expandido  30 preditores originais + 10 novas
-  Parte B  cathpci    8 variáveis do NCDR CathPCI + o escore publicado
-  Parte C  mayo       7 variáveis do Mayo Clinic Risk Score
-  Parte D  originais  30 preditores (análise principal do paper)
+Junta, em sequência, os notebooks que o gera_notebook_gpu.py produz com --sem-codigos (mesmo código, sem duplicar lógica).
+A análise principal usa 38 preditores: os 40 candidatos menos os dois do código de faturamento do procedimento, cujo
+momento de lançamento não pôde ser verificado.
+  Parte A  cathpci          8 variáveis do NCDR CathPCI + o escore publicado
+  Parte B  mayo             7 variáveis do Mayo Clinic Risk Score
+  Parte C  sem_idade        sensibilidade: 38 preditores sem a idade
+  Parte D  vespera          sensibilidade: exames só até a véspera
+  Parte E  casos_completos  sensibilidade: treino só com os 7 exames presentes
+  Parte F  boruta           sensibilidade: preditores confirmados pelo Boruta no treino
+  Parte G  expandido        análise principal, 38 preditores, com SHAP
   Comparação entre os conjuntos (tabela e figura)
-  SHAP aproximado do Kumo nos 30 preditores (por último: é o trecho longo e só roda com GPU)
+O modelo suplementar com 40 preditores sai de: python gera_notebook_gpu.py --conjunto expandido
 
 Cada parte repete o roteiro completo: Optuna, TabPFN, Kumo, recalibração, métricas, ROC, calibração, SHAP de
 árvore, ponto de operação, curva de decisão, capacidade, equidade e tabela de características.
@@ -25,14 +30,15 @@ saida = Path(sys.argv[1]) if len(sys.argv) > 1 else AQUI / "ICP_notebook_unico.i
 
 PARTES = [("A", "cathpci", "8 variáveis do NCDR CathPCI de beira de leito + o escore publicado (comparador)"),
           ("B", "mayo", "7 variáveis do Mayo Clinic Risk Score (comparador)"),
-          ("C", "sem_idade", "Sensibilidade: 40 preditores sem a idade"),
-          ("D", "vespera", "Sensibilidade: 40 preditores com exames só até a véspera"),
-          ("E", "casos_completos", "Sensibilidade: 40 preditores, treino só com os 7 exames presentes"),
-          ("F", "expandido", "Análise principal: 40 preditores (prontuário estruturado + dados de beira de leito), com SHAP")]
+          ("C", "sem_idade", "Sensibilidade: 38 preditores sem a idade"),
+          ("D", "vespera", "Sensibilidade: 38 preditores com exames só até a véspera"),
+          ("E", "casos_completos", "Sensibilidade: 38 preditores, treino só com os 7 exames presentes"),
+          ("F", "boruta", "Sensibilidade: preditores confirmados pelo Boruta no treino"),
+          ("G", "expandido", "Análise principal: 38 preditores (prontuário estruturado + dados de beira de leito), com SHAP")]
 
 
 def gera(conjunto, destino):
-    args = ["--conjunto", conjunto]
+    args = ["--conjunto", conjunto, "--sem-codigos"]   # análise do paper: sem os dois códigos de faturamento
     subprocess.run([sys.executable, str(AQUI / "gera_notebook_gpu.py"), *args, str(destino)], check=True, capture_output=True)
     return nbf.read(destino, 4).cells
 
@@ -53,14 +59,14 @@ cells = [md("""
 - **Dados:** `icp_dataset.csv` e `icp_extra.csv`, 1 linha por pessoa (primeira angioplastia), **sem identificadores** (ID pseudonimizado).
 - **Desfecho:** óbito na internação da angioplastia (atendimentos separados por até 12 horas contam como a mesma internação), em até 30 dias.
 - **Desenho:** treino = angioplastias de 2023–2024; teste = angioplastias de 2025; nenhuma pessoa nos dois conjuntos; transferidos para hospital externo fora.
-- **Partes, mesmo roteiro em cada uma:** A) variáveis do CathPCI (8) com o escore publicado; B) variáveis do Mayo (7); C–E) sensibilidades da análise principal (sem idade; exames só até a véspera; treino com casos completos); F) **análise principal, 40 preditores**.
+- **Partes, mesmo roteiro em cada uma:** A) variáveis do CathPCI (8) com o escore publicado; B) variáveis do Mayo (7); C–F) sensibilidades da análise principal (sem idade; exames só até a véspera; treino com casos completos; seleção pelo Boruta); G) **análise principal, 38 preditores** (sem os dois preditores do código de faturamento do procedimento).
 - **Seis modelos por conjunto:** regressão logística, gradient boosting, XGBoost e CatBoost (hiperparâmetros por Optuna, validação cruzada de 5 folds só no treino), TabPFN e Kumo Tabular (sem ajuste).
 - **Calibração e limiar:** recalibração logística com predições fora da amostra do treino; limiar de decisão = prevalência do desfecho no treino.
 - **Métricas:** valores pontuais no teste (sem bootstrap).
 - **Na análise principal:** SHAP do modelo com maior AUROC no teste. **Ao final:** comparação entre as partes.
 """)]
 
-# ---- preparação comum: configuração (da parte D), sementes, ambiente e instalação
+# ---- preparação comum: configuração (da análise principal), sementes, ambiente e instalação
 base = fontes["expandido"]
 i0, i2 = indice(base, "## 0) Configuração"), indice(base, "## 2) Dados")
 cells += [md("# Preparação")] + base[i0:i2]
@@ -94,9 +100,9 @@ print("Parte {letra} concluída |", len(probs), "modelos | erros:", erros or "ne
 cells += [md("# Comparação entre os conjuntos de preditores"),
           md("→ Mesmo teste (2025) e mesmo desenho em todas as partes; só mudam os preditores. Valores pontuais: diferenças pequenas entre modelos ou conjuntos não permitem afirmar superioridade."),
           code("""
-ROTULOS = {"cathpci": "CathPCI (8)", "mayo": "Mayo (7)", "expandido": "Principal (40)", "sem_idade": "Sem idade (39)",
-           "vespera": "Exames até a véspera (40)", "casos_completos": "Treino com casos completos (40)"}
-ORDEM = [c for c in ["cathpci", "mayo", "expandido", "sem_idade", "vespera", "casos_completos"] if c in PARTES]
+ROTULOS = {"cathpci": "CathPCI (8)", "mayo": "Mayo (7)", "expandido": "Principal (38)", "sem_idade": "Sem idade (37)",
+           "vespera": "Exames até a véspera (38)", "casos_completos": "Treino com casos completos (38)", "boruta": "Boruta"}
+ORDEM = [c for c in ["cathpci", "mayo", "expandido", "sem_idade", "vespera", "casos_completos", "boruta"] if c in PARTES]
 SAIDA_GERAL = Path("../resultados/comparacao_conjuntos") if Path("../resultados").exists() else Path("resultados_comparacao")
 SAIDA_GERAL.mkdir(exist_ok=True)
 

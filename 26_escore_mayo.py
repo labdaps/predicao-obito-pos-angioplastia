@@ -11,7 +11,7 @@ Faltantes, como o artigo recomenda: sem fração de ejeção, 1 ponto se houver 
 se for homem com insuficiência cardíaca. Risco: log-odds = −6,535 + 0,342 × pontos. Sem recalibração.
 
 Grava resultados/gpu_lab_final/resultados_mayo/probs_mayo_publicado.csv (id, desfecho, probabilidade) para o teste.
-uso: python 26_escore_mayo.py
+uso: python 26_escore_mayo.py [--38]
 """
 import os
 import subprocess
@@ -24,14 +24,17 @@ import numpy as np
 import pandas as pd
 
 BASE = Path(__file__).parent
-R = BASE / "resultados" / "gpu_lab_final" / "resultados_mayo"
+EXT = BASE  # pastas dados/ e resultados/ ao lado dos scripts (não versionadas)
+P38 = "--38" in sys.argv   # análise principal com 38 preditores: "infarto ≤24 h" sem o código de faturamento
+R = EXT / "resultados" / ("gpu_lab_final_38" if P38 else "gpu_lab_final") / "resultados_mayo"
+R.mkdir(parents=True, exist_ok=True)
 
 with tempfile.TemporaryDirectory() as tmp:
     nb_path = Path(tmp) / "nb.ipynb"
-    subprocess.run([sys.executable, str(BASE / "notebooks" / "gera_notebook_gpu.py"), "--conjunto", "mayo", str(nb_path)], check=True, capture_output=True)
+    subprocess.run([sys.executable, str(BASE / "notebooks" / "gera_notebook_gpu.py"), "--conjunto", "mayo", *(["--sem-codigos"] if P38 else []), str(nb_path)], check=True, capture_output=True)
     nb = nbformat.read(nb_path, 4)
 amb = {}
-os.chdir(BASE / "notebooks")
+os.chdir(EXT / "dados")   # o notebook acha icp_dataset.csv e icp_extra.csv ao lado
 for i, c in enumerate(nb.cells):
     if c.cell_type == "code" and ("SAIDA = Path(" in c.source or "def fixa_sementes" in c.source or "df = pd.read_csv(CAMINHO_DADOS)" in c.source):
         exec(compile(c.source.replace("SAIDA.mkdir(exist_ok=True)", ""), f"celula_{i}", "exec"), amb)

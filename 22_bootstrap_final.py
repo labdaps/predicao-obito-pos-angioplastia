@@ -8,8 +8,12 @@ os modelos de todas as partes, de modo que todas as diferenças são pareadas. G
   - cada sensibilidade contra a análise principal, mesmo modelo;
   - desempenho por estrato urgente/eletivo e no subconjunto do teste com os 7 exames (análise principal e treino com casos completos).
 
-uso: python 22_bootstrap_final.py
+Com --38: análise principal com 38 preditores (sem os dois códigos de faturamento), em resultados/gpu_lab_final_38/,
+com o Boruta entre as sensibilidades; urgente passa a ser atendimento nas 48 h anteriores ou infarto na apresentação.
+
+uso: python 22_bootstrap_final.py [--38]
 """
+import sys
 from itertools import combinations
 from pathlib import Path
 
@@ -19,17 +23,22 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
 BASE = Path(__file__).parent
-G = BASE / "resultados" / "gpu_lab_final"
+EXT = BASE  # pastas dados/ e resultados/ ao lado dos scripts (não versionadas)
+P38 = "--38" in sys.argv
+G = EXT / "resultados" / ("gpu_lab_final_38" if P38 else "gpu_lab_final")
 SAIDA = G / "bootstrap"
 SAIDA.mkdir(exist_ok=True)
 SEMENTE, B = 20260929, 2000
 PARTES = {"principal": "resultados_expandido", "cathpci": "resultados_cathpci", "mayo": "resultados_mayo",
           "sem_idade": "resultados_sem_idade", "vespera": "resultados_vespera", "casos_completos": "resultados_casos_completos"}
+if P38:
+    PARTES["boruta"] = "resultados_boruta"
+SENS = ("sem_idade", "vespera", "casos_completos") + (("boruta",) if P38 else ())
 MODELOS = ["Regressão logística", "Gradient boosting", "XGBoost", "CatBoost", "TabPFN", "Kumo Tabular"]
 DESF = "obito_internacao_30d"
 
 # dataset (para estratos e limiar)
-ds = pd.read_csv(BASE / "dados" / "icp_dataset.csv"); ds.columns = ds.columns.str.lower()
+ds = pd.read_csv(EXT / "dados" / "icp_dataset.csv"); ds.columns = ds.columns.str.lower()
 ds = ds[ds["transf_externa_30d"] != 1]
 ds = ds[ds["ano_icp"].between(2023, 2025)]
 LIMIAR = float(ds.loc[ds["ano_icp"] < 2025, DESF].mean())
@@ -51,7 +60,11 @@ probs[("mayo", "Mayo (escore publicado)")] = _mayo["Mayo (escore publicado)"].to
 
 te = ds.set_index("id").loc[ids]
 EXAMES = ["creatinina", "hemoglobina", "leucocitos", "plaquetas", "potassio", "sodio", "ureia"]
-urgente = ((te["fl_codigo_iam"] == 1) | (te["atend_48h_antes"] == 1) | (te["apres_iam_qualquer"] == 1)).to_numpy()
+urgente = ((te["atend_48h_antes"] == 1) | (te["apres_iam_qualquer"] == 1)).to_numpy()
+if not P38:
+    urgente |= (te["fl_codigo_iam"] == 1).to_numpy()
+DEF_URG = ("atendimento nas 48 h anteriores ou infarto na apresentação" if P38 else
+           "angioplastia faturada como infarto, atendimento nas 48 h anteriores ou infarto na apresentação")
 completo = te[EXAMES].notna().all(axis=1).to_numpy()
 SUBS = {"teste inteiro": np.ones(len(y), bool), "urgente": urgente, "eletivo": ~urgente, "com os 7 exames": completo}
 
@@ -113,7 +126,7 @@ for m in MODELOS:
     comps.append(("variáveis do CathPCI contra escore publicado", m, ("cathpci", m), ("cathpci", "CathPCI (escore publicado)")))
     comps.append(("principal contra escore Mayo publicado", m, ("principal", m), ("mayo", "Mayo (escore publicado)")))
     comps.append(("variáveis do Mayo contra escore publicado", m, ("mayo", m), ("mayo", "Mayo (escore publicado)")))
-    for sens in ("sem_idade", "vespera", "casos_completos"):
+    for sens in SENS:
         comps.append((f"{sens} contra principal", m, (sens, m), ("principal", m)))
 lin_d = []
 for grupo, rot, a, b in comps:
@@ -131,7 +144,7 @@ tab_d.to_csv(SAIDA / "ic95_diferencas.csv", index=False)
 f3 = lambda v, lo, hi, c=3: f"{v:.{c}f} ({lo:.{c}f}–{hi:.{c}f})"
 md = [f"# IC95% por bootstrap pareado — rodada final (teste 2025; {n} pessoas, {y.sum()} óbitos)", "",
       f"- {B} réplicas, semente {SEMENTE}, percentis 2,5 e 97,5; mesmas réplicas para todos os modelos e partes.",
-      f"- Limiar = prevalência do treino ({100*LIMIAR:.2f}%). Urgente = angioplastia faturada como infarto, atendimento nas 48 h anteriores ou infarto na apresentação.", "",
+      f"- Limiar = prevalência do treino ({100*LIMIAR:.2f}%). Urgente = {DEF_URG}.", "",
       "## Métricas", "", "| Parte | Modelo | Avaliação | N | Óbitos | AUROC | AUPRC | Brier | Slope | Sensibilidade | Especificidade |",
       "|---|---|---|---:|---:|---|---|---|---|---|---|"]
 for _, r in tab.iterrows():

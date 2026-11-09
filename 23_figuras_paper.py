@@ -10,7 +10,7 @@ Gera em manuscrito/figuras/:
   figS1_shap_catboost.png TreeSHAP exato do CatBoost em todo o teste (24_shap_catboost.py)
 
 Paleta categórica validada para daltonismo (skill dataviz); cada modelo tem também um estilo de linha próprio.
-uso: python 23_figuras_paper.py
+uso: python 23_figuras_paper.py [--38]
 """
 from pathlib import Path
 
@@ -23,7 +23,10 @@ from sklearn.metrics import average_precision_score, precision_recall_curve, roc
 from statsmodels.nonparametric.smoothers_lowess import lowess
 
 BASE = Path(__file__).parent
-G = BASE / "resultados" / "gpu_lab_final"
+EXT = BASE  # pastas dados/ e resultados/ ao lado dos scripts (não versionadas)
+import sys
+P38 = "--38" in sys.argv   # análise principal com 38 preditores (resultados/gpu_lab_final_38/)
+G = EXT / "resultados" / ("gpu_lab_final_38" if P38 else "gpu_lab_final")
 OUT = BASE / "manuscrito" / "figuras"
 OUT.mkdir(exist_ok=True)
 SEMENTE, LIMIAR = 20260929, 0.0264
@@ -122,7 +125,7 @@ for ax in eixos[:, 0]: ax.set_ylabel("Observed risk")
 fig.tight_layout(); fig.savefig(OUT / "fig3_calibracao.png"); plt.close(fig)
 
 # ---------------------------------------------------------------- Figura 4: conjuntos de preditores
-CONJ = [("cathpci", "CathPCI\nvariables (8)"), ("mayo", "Mayo\nvariables (7)"), ("principal", "40\npredictors")]
+CONJ = [("cathpci", "CathPCI\nvariables (8)"), ("mayo", "Mayo\nvariables (7)"), ("principal", ("38" if P38 else "40") + "\npredictors")]
 fig, eixos = plt.subplots(1, 2, figsize=(10, 4.4))
 desloc = np.linspace(-0.3, 0.3, len(ORDEM))
 for ax, met in zip(eixos, ["AUROC", "AUPRC"]):
@@ -166,7 +169,7 @@ NOME = {"idade": "Age", "apres_angina": "Angina at presentation", "leucocitos": 
         "potassio": "Potassium", "hemoglobina": "Haemoglobin", "fe_dias": "Days since echocardiogram", "plaquetas": "Platelets",
         "dias_internacao_ate_icp": "Days from admission to PCI", "internado_no_dia": "Inpatient on day of PCI", "troponina_pct": "Troponin (percentile)",
         "fc": "Heart rate", "pas": "Systolic blood pressure", "pad": "Diastolic blood pressure", "glasgow": "Glasgow coma scale",
-        "apres_iam_qualquer": "Any AMI at presentation", "sexo_f": "Female sex", "fl_multiarterial_tronco": "Multivessel or left main PCI code"}
+        "apres_iam_qualquer": "Any AMI at presentation", "sexo_f": "Female sex", "fl_multiarterial_tronco": "Multivessel or left main PCI code", "dias_internacao_ate_icp": "Days from admission to PCI"}
 NOME.update({"saps3_ic": "Heart failure (SAPS 3)", "saps3_dva": "Vasoactive drug (SAPS 3)", "qsofa_max": "qSOFA", "news2_max": "NEWS2",
              "hx_iam": "Prior myocardial infarction", "n_intern_365d": "Hospitalisations in prior year", "apres_iamcsst": "STEMI at presentation"})
 def beeswarm(ax, sv, X, nomes, tam):
@@ -182,18 +185,29 @@ def beeswarm(ax, sv, X, nomes, tam):
     ax.set_xlabel("Shapley value (log-odds; positive = higher predicted risk)")
     return pts_
 
-# Figura 6: TabPFN (melhor AUROC no teste), Shapley por permutação refeito na GPU com a mesma semente (shap_tabpfn.npz)
-zt = np.load(G / "resultados_expandido" / "shap_tabpfn.npz", allow_pickle=False)
-svt, Xt, nt = zt["shap_valores"], zt["X_ref"], list(zt["preditores"])
-impt = np.abs(svt).mean(axis=0); topot = np.argsort(impt)[::-1][:15]
-fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 6.2), gridspec_kw={"width_ratios": [1, 1.35]})
-a1.barh(range(len(topot)), impt[topot][::-1], color=COR["TabPFN"], height=0.62)
-a1.set_yticks(range(len(topot))); a1.set_yticklabels([NOME.get(nt[j], nt[j]) for j in topot[::-1]])
-a1.set_xlabel("Mean |Shapley value| (log-odds)"); a1.grid(axis="y", visible=False)
-a1.set_title("A  Mean absolute Shapley value", loc="left", fontsize=9.5, color=TINTA)
-pts_ = beeswarm(a2, svt, Xt, nt, 9)
-a2.set_title(f"B  Shapley values per patient (n = {len(svt)})", loc="left", fontsize=9.5, color=TINTA)
-cb = fig.colorbar(pts_, ax=a2, ticks=[0, 1], fraction=0.035); cb.ax.set_yticklabels(["Low", "High"]); cb.set_label("Predictor value (grey = missing)")
+# Figura 6: modelo com maior AUROC no teste (Kumo Tabular com 38 preditores; TabPFN com 40), Shapley por permutação na GPU
+MOD6 = "Kumo Tabular" if P38 else "TabPFN"
+arq6 = G / "resultados_expandido" / ("shap_kumo.npz" if P38 else "shap_tabpfn.npz")
+if arq6.exists():
+    zt = np.load(arq6, allow_pickle=False)
+    svt, Xt, nt = zt["shap_valores"], zt["X_ref"], list(zt["preditores"])
+    impt = np.abs(svt).mean(axis=0); topot = np.argsort(impt)[::-1][:15]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(11, 6.2), gridspec_kw={"width_ratios": [1, 1.35]})
+    a1.barh(range(len(topot)), impt[topot][::-1], color=COR[MOD6], height=0.62)
+    a1.set_yticks(range(len(topot))); a1.set_yticklabels([NOME.get(nt[j], nt[j]) for j in topot[::-1]])
+    a1.set_xlabel("Mean |Shapley value| (log-odds)"); a1.grid(axis="y", visible=False)
+    a1.set_title("A  Mean absolute Shapley value", loc="left", fontsize=9.5, color=TINTA)
+    pts_ = beeswarm(a2, svt, Xt, nt, 9)
+    a2.set_title(f"B  Shapley values per patient (n = {len(svt)})", loc="left", fontsize=9.5, color=TINTA)
+    cb = fig.colorbar(pts_, ax=a2, ticks=[0, 1], fraction=0.035); cb.ax.set_yticklabels(["Low", "High"]); cb.set_label("Predictor value (grey = missing)")
+else:
+    #provisória: só a importância média (shap_importancia.csv), até os valores por paciente serem gravados
+    print(f"AVISO: {arq6.name} não existe; Figura 6 provisória, só com a importância média")
+    imp = pd.read_csv(G / "resultados_expandido" / "shap_importancia.csv").head(15)
+    fig, a1 = plt.subplots(figsize=(6, 6.2))
+    a1.barh(range(len(imp)), imp["shap_medio_abs"].to_numpy()[::-1], color=COR[MOD6], height=0.62)
+    a1.set_yticks(range(len(imp))); a1.set_yticklabels([NOME.get(v, v) for v in imp["variavel"].to_numpy()[::-1]])
+    a1.set_xlabel("Mean |Shapley value| (log-odds)"); a1.grid(axis="y", visible=False)
 fig.tight_layout(); fig.savefig(OUT / "fig6_shap.png"); plt.close(fig)
 
 # Figura suplementar S1: TreeSHAP exato do CatBoost em todo o teste (24_shap_catboost.py)
